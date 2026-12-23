@@ -1475,12 +1475,15 @@
       const dark = readerView.classList.toggle("dark-mode");
       document.getElementById("theme-toggle-btn").textContent = dark ? "☀️" : "🌙";
     };
-    document.getElementById("reader-back-btn").onclick = () => {
+    document.getElementById("reader-back-btn").onclick = () => history.back();
+    window.addEventListener("popstate", () => {
+      if (!readerView.classList.contains("open")) return;
       stopTimer(); readerView.classList.remove("open"); pdfPagesWrapper.innerHTML = "";
       zoomScale = 1; panX = 0; panY = 0; applyZoom(); renderBookshelf();
-    };
+    });
 
     async function openReader(book) {
+      if (!readerView.classList.contains("open")) history.pushState({ reader: true }, "");
       document.getElementById("reader-title").textContent = book.title;
       readerView.classList.remove("dark-mode"); readerView.classList.add("open");
       pdfPagesWrapper.innerHTML = ""; zoomScale = 1; panX = 0; panY = 0; applyZoom();
