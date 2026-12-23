@@ -368,7 +368,7 @@
 
     <div class="status-bar">
       <span id="book-count">মোট বই: ০ টি</span>
-      <span><span class="offline-dot">●</span> অফলাইন স্টোরেজ সক্রিয়</span>
+      <span><span class="offline-dot">●</span> v3 অফলাইন স্টোরেজ সক্রিয়</span>
     </div>
 
     <div class="split-layout">
@@ -1475,15 +1475,25 @@
       const dark = readerView.classList.toggle("dark-mode");
       document.getElementById("theme-toggle-btn").textContent = dark ? "☀️" : "🌙";
     };
-    document.getElementById("reader-back-btn").onclick = () => history.back();
-    window.addEventListener("popstate", () => {
+    let backWatcher = null;
+    document.getElementById("reader-back-btn").onclick = () => {
+      if (backWatcher) backWatcher.close(); else history.back();
+    };
+    function closeReader() {
+      backWatcher = null;
       if (!readerView.classList.contains("open")) return;
       stopTimer(); readerView.classList.remove("open"); pdfPagesWrapper.innerHTML = "";
       zoomScale = 1; panX = 0; panY = 0; applyZoom(); renderBookshelf();
-    });
+    }
+    window.addEventListener("popstate", closeReader);
 
     async function openReader(book) {
-      if (!readerView.classList.contains("open")) history.pushState({ reader: true }, "");
+      if (!readerView.classList.contains("open")) {
+        if ("CloseWatcher" in window) {
+          backWatcher = new CloseWatcher();
+          backWatcher.onclose = closeReader;
+        } else history.pushState({ reader: true }, "");
+      }
       document.getElementById("reader-title").textContent = book.title;
       readerView.classList.remove("dark-mode"); readerView.classList.add("open");
       pdfPagesWrapper.innerHTML = ""; zoomScale = 1; panX = 0; panY = 0; applyZoom();
