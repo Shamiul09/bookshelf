@@ -59,6 +59,7 @@
 
     .header-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .brand { display: flex; align-items: center; gap: 9px; min-width: 0; }
+    .brand-text-group { display: flex; flex-direction: column; min-width: 0; line-height: 1.08; }
     .brand-icon {
       width: 36px; height: 36px; border-radius: 10px;
       background: linear-gradient(145deg, #ffe08a, #c7851e 58%, #6d3c0b);
@@ -69,6 +70,18 @@
       background: linear-gradient(90deg, #fff4d4, #f5c451);
       -webkit-background-clip: text; -webkit-text-fill-color: transparent;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .brand-owner-lock {
+      margin-top: 2px;
+      font-size: 18px;
+      font-weight: 900;
+      letter-spacing: 0.8px;
+      background: linear-gradient(90deg, #ffe69c, #f5c451);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      white-space: nowrap;
+      user-select: none;
+      pointer-events: none;
     }
     .header-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
     .settings-btn {
@@ -336,7 +349,10 @@
       <div class="header-row">
         <div class="brand">
           <div class="brand-icon">📖</div>
-          <h1 class="brand-title">আমার বুকশেলফ</h1>
+          <div class="brand-text-group">
+            <h1 class="brand-title">আমার বুকশেলফ</h1>
+            <div class="brand-owner-lock" id="locked-owner-label" aria-label="SAMIUL SHAMI">SAMIUL SHAMI</div>
+          </div>
         </div>
         <div class="header-actions">
           <button class="settings-btn" id="datetime-settings-btn" title="তারিখ ও সময় সেটিংস">⚙️</button>
@@ -497,6 +513,28 @@
 
     const LOCKED_WATERMARK_TEXT = Object.freeze("পড়ো তোমার প্রভুর নামে যিনি তোমাকে সৃষ্টি করেছেন।");
     document.getElementById("search-watermark-bar").textContent = LOCKED_WATERMARK_TEXT;
+
+    const LOCKED_OWNER_TEXT = Object.freeze("SAMIUL SHAMI");
+    const ownerLabelEl = document.getElementById("locked-owner-label");
+    function enforceLockedOwner() {
+      if (!ownerLabelEl) return;
+      if (ownerLabelEl.textContent !== LOCKED_OWNER_TEXT) {
+        ownerLabelEl.textContent = LOCKED_OWNER_TEXT;
+      }
+      if (ownerLabelEl.getAttribute("aria-label") !== LOCKED_OWNER_TEXT) {
+        ownerLabelEl.setAttribute("aria-label", LOCKED_OWNER_TEXT);
+      }
+    }
+    enforceLockedOwner();
+    const ownerLockObserver = new MutationObserver(enforceLockedOwner);
+    ownerLockObserver.observe(ownerLabelEl, {
+      characterData: true,
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["aria-label", "class", "style"],
+    });
+    setInterval(enforceLockedOwner, 1000);
 
     const BN_DIGITS = ["০","১","২","৩","৪","৫","৬","৭","৮","৯"];
     const toBnDigits = (s) => String(s).replace(/\d/g, (d) => BN_DIGITS[Number(d)]);
@@ -1591,8 +1629,22 @@
 
     openDB().then(reloadData);
   </script>
-<script>
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
-</script>
+  <script>
+    if ("serviceWorker" in navigator) {
+      let refreshing = false;
+      navigator.serviceWorker.addEventListener("controllerchange", () => {
+        if (refreshing) return;
+        refreshing = true;
+        window.location.reload();
+      });
+      window.addEventListener("load", async () => {
+        try {
+          const reg = await navigator.serviceWorker.register("sw.js?v=SS", { updateViaCache: "none" });
+          await reg.update();
+          if (reg.waiting) reg.waiting.postMessage({ type: "SKIP_WAITING" });
+        } catch {}
+      });
+    }
+  </script>
 </body>
 </html>
