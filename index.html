@@ -59,7 +59,6 @@
 
     .header-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     .brand { display: flex; align-items: center; gap: 9px; min-width: 0; }
-    .brand-text-group { display: flex; flex-direction: column; min-width: 0; line-height: 1.08; }
     .brand-icon {
       width: 36px; height: 36px; border-radius: 10px;
       background: linear-gradient(145deg, #ffe08a, #c7851e 58%, #6d3c0b);
@@ -70,18 +69,6 @@
       background: linear-gradient(90deg, #fff4d4, #f5c451);
       -webkit-background-clip: text; -webkit-text-fill-color: transparent;
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-    }
-    .brand-owner-lock {
-      margin-top: 2px;
-      font-size: 18px;
-      font-weight: 900;
-      letter-spacing: 0.8px;
-      background: linear-gradient(90deg, #ffe69c, #f5c451);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-      white-space: nowrap;
-      user-select: none;
-      pointer-events: none;
     }
     .header-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
     .settings-btn {
@@ -349,9 +336,9 @@
       <div class="header-row">
         <div class="brand">
           <div class="brand-icon">📖</div>
-          <div class="brand-text-group">
+          <div style="min-width:0">
             <h1 class="brand-title">আমার বুকশেলফ</h1>
-            <div class="brand-owner-lock" id="locked-owner-label" aria-label="SAMIUL SHAMI">SAMIUL SHAMI</div>
+            <div class="brand-title" id="brand-author"></div>
           </div>
         </div>
         <div class="header-actions">
@@ -396,6 +383,7 @@
             <button type="button" class="mini-btn" id="books-select-toggle-btn">সিলেক্ট</button>
             <button type="button" class="mini-btn" id="books-select-all-btn" style="display:none;">সব</button>
             <button type="button" class="mini-btn share" id="books-share-selected-btn" style="display:none;">শেয়ার (০)</button>
+            <button type="button" class="mini-btn" id="books-download-selected-btn" style="display:none;">ডাউনলোড</button>
             <button type="button" class="mini-btn danger" id="books-delete-selected-btn" style="display:none;">ডিলিট (০)</button>
           </div>
         </div>
@@ -470,6 +458,7 @@
       <h3 id="dots-title">অপশন</h3>
       <p id="dots-subtitle"></p>
       <button class="sheet-option share" id="dots-share-btn" style="display:none;">📤 শেয়ার করুন (PDF)</button>
+      <button class="sheet-option" id="dots-download-btn" style="display:none;">⬇️ পিডিএফ ডাউনলোড করুন</button>
       <button class="sheet-option" id="dots-rename-btn">✏️ রিনেম করুন</button>
       <button class="sheet-option danger" id="dots-delete-btn">🗑 ডিলিট করুন</button>
       <div class="modal-actions"><button class="btn-cancel" id="dots-close-btn">বন্ধ করুন</button></div>
@@ -514,27 +503,8 @@
     const LOCKED_WATERMARK_TEXT = Object.freeze("পড়ো তোমার প্রভুর নামে যিনি তোমাকে সৃষ্টি করেছেন।");
     document.getElementById("search-watermark-bar").textContent = LOCKED_WATERMARK_TEXT;
 
-    const LOCKED_OWNER_TEXT = Object.freeze("SAMIUL SHAMI");
-    const ownerLabelEl = document.getElementById("locked-owner-label");
-    function enforceLockedOwner() {
-      if (!ownerLabelEl) return;
-      if (ownerLabelEl.textContent !== LOCKED_OWNER_TEXT) {
-        ownerLabelEl.textContent = LOCKED_OWNER_TEXT;
-      }
-      if (ownerLabelEl.getAttribute("aria-label") !== LOCKED_OWNER_TEXT) {
-        ownerLabelEl.setAttribute("aria-label", LOCKED_OWNER_TEXT);
-      }
-    }
-    enforceLockedOwner();
-    const ownerLockObserver = new MutationObserver(enforceLockedOwner);
-    ownerLockObserver.observe(ownerLabelEl, {
-      characterData: true,
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["aria-label", "class", "style"],
-    });
-    setInterval(enforceLockedOwner, 1000);
+    const LOCKED_AUTHOR_NAME = Object.freeze("SAMIUL SHAMI");
+    document.getElementById("brand-author").textContent = LOCKED_AUTHOR_NAME;
 
     const BN_DIGITS = ["০","১","২","৩","৪","৫","৬","৭","৮","৯"];
     const toBnDigits = (s) => String(s).replace(/\d/g, (d) => BN_DIGITS[Number(d)]);
@@ -813,9 +783,22 @@
       alert("নেটিভ শেয়ার মেনু পাওয়া যায়নি; নাম কপি করা হয়েছে।");
     }
 
+async function downloadBooks(books) {
+      for (const b of books) {
+        const url = URL.createObjectURL(new Blob([b.data], { type: "application/pdf" }));
+        const a = document.createElement("a");
+        a.href = url; a.download = toSafePdfFilename(b.title);
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        await new Promise((r) => setTimeout(r, 700));
+      }
+    }
+
     const dotsModal = document.getElementById("dots-modal");
-    let dotsRenameFn = null, dotsDeleteFn = null, dotsShareFn = null;
-    function openDotsMenu(title, subtitle, onRename, onDelete, onShare = null) {
+    let dotsDownloadFn = null, dotsRenameFn = null, dotsDeleteFn = null, dotsShareFn = null;
+    function openDotsMenu(title, subtitle, onRename, onDelete, onShare = null, onDownload = null) {
+      dotsDownloadFn = onDownload;
+      document.getElementById("dots-download-btn").style.display = onDownload ? "block" : "none";
       document.getElementById("dots-title").textContent = title;
       document.getElementById("dots-subtitle").textContent = subtitle;
       dotsRenameFn = onRename; dotsDeleteFn = onDelete; dotsShareFn = onShare;
@@ -824,6 +807,7 @@
     }
     document.getElementById("dots-close-btn").onclick = () => dotsModal.classList.remove("open");
     document.getElementById("dots-share-btn").onclick = async () => { dotsModal.classList.remove("open"); if (dotsShareFn) await dotsShareFn(); };
+    document.getElementById("dots-download-btn").onclick = () => { dotsModal.classList.remove("open"); if (dotsDownloadFn) dotsDownloadFn(); };
     document.getElementById("dots-rename-btn").onclick = () => { dotsModal.classList.remove("open"); if (dotsRenameFn) dotsRenameFn(); };
     document.getElementById("dots-delete-btn").onclick = () => { dotsModal.classList.remove("open"); if (dotsDeleteFn) dotsDeleteFn(); };
 
@@ -1253,6 +1237,7 @@
       booksSelectToggleBtn.textContent = bookSelectMode ? "বাতিল" : "সিলেক্ট";
       booksSelectAllBtn.style.display = bookSelectMode ? "inline-block" : "none";
       booksShareSelectedBtn.style.display = bookSelectMode ? "inline-block" : "none";
+      document.getElementById("books-download-selected-btn").style.display = bookSelectMode ? "inline-block" : "none";
       booksDeleteSelectedBtn.style.display = bookSelectMode ? "inline-block" : "none";
       booksShareSelectedBtn.textContent = `শেয়ার (${toBnDigits(selectedBookIds.size)})`;
       booksDeleteSelectedBtn.textContent = `ডিলিট (${toBnDigits(selectedBookIds.size)})`;
@@ -1276,6 +1261,7 @@
       if (!targets.length) return;
       await shareBooksAsPdf(targets);
     };
+document.getElementById("books-download-selected-btn").onclick = () => downloadBooks(getScopedBooks().filter((b) => selectedBookIds.has(b.id)));
     booksDeleteSelectedBtn.onclick = () => {
       const scoped = getScopedBooks();
       const targets = scoped.filter((b) => selectedBookIds.has(b.id));
@@ -1321,7 +1307,8 @@
             "বইয়ের অপশন",
             () => openRename("বইয়ের নাম পরিবর্তন করুন", book.title, async (newTitle) => { book.title = newTitle; await dbPut("books", book); renderBookshelf(); }),
             () => askConfirm(`"${book.title}" ডিলিট করবেন?`, async () => { localStorage.removeItem(readKey(book.id)); await dbDelete("books", book.id); await reloadData(); }),
-            () => shareBooksAsPdf([book])
+            () => shareBooksAsPdf([book]),
+            () => downloadBooks([book])
           );
         };
         topBar.appendChild(title); topBar.appendChild(dots);
@@ -1629,22 +1616,16 @@
 
     openDB().then(reloadData);
   </script>
-  <script>
-    if ("serviceWorker" in navigator) {
-      let refreshing = false;
-      navigator.serviceWorker.addEventListener("controllerchange", () => {
-        if (refreshing) return;
-        refreshing = true;
-        window.location.reload();
-      });
-      window.addEventListener("load", async () => {
-        try {
-          const reg = await navigator.serviceWorker.register("sw.js?v=SS", { updateViaCache: "none" });
-          await reg.update();
-          if (reg.waiting) reg.waiting.postMessage({ type: "SKIP_WAITING" });
-        } catch {}
-      });
-    }
-  </script>
+<script>
+if ("serviceWorker" in navigator) {
+  const hadWorker = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (hadWorker && !document.getElementById("reader-view").classList.contains("open")) location.reload();
+  });
+  navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).then((reg) => {
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) reg.update().catch(() => {}); });
+  });
+}
+</script>
 </body>
 </html>
