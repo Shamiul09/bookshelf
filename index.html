@@ -678,8 +678,27 @@
         req.onerror = (e) => rej(e.target.error);
       });
     }
-    const dbGetAll = (store) => new Promise((res) => { const req = db.transaction(store, "readonly").objectStore(store).getAll(); req.onsuccess = () => res(req.result || []); });
-    const dbPut = (store, item) => new Promise((res, rej) => { const tx = db.transaction(store, "readwrite"); tx.objectStore(store).put(item); tx.oncomplete = () => res(); tx.onabort = () => rej(tx.error); });
+    const dbGetAll = (store) => new Promise((res, rej) => {
+      const out = [];
+      const req = db.transaction(store, "readonly").objectStore(store).openCursor();
+      req.onsuccess = () => {
+        const cur = req.result;
+        if (!cur) return res(out);
+        const { data, ...rest } = cur.value;
+        out.push(rest); cur.continue();
+      };
+      req.onerror = () => rej(req.error);
+    });
+    const dbGet = (store, id) => new Promise((res, rej) => { const req = db.transaction(store, "readonly").objectStore(store).get(id); req.onsuccess = () => res(req.result); req.onerror = () => rej(req.error); });
+    const dbPut = (store, item) => new Promise((res, rej) => {
+      const tx = db.transaction(store, "readwrite"), os = tx.objectStore(store);
+      if (store === "books" && item.data === undefined) {
+        const g = os.get(item.id);
+        g.onsuccess = () => { if (g.result) os.put({ ...item, data: g.result.data }); };
+      } else os.put(item);
+      tx.oncomplete = () => res(); tx.onabort = () => rej(tx.error);
+    });
+    const withData = async (books) => { const out = []; for (const b of books) { const full = await dbGet("books", b.id); if (full) out.push(full); } return out; };
     const dbDelete = (store, id) => new Promise((res) => { const req = db.transaction(store, "readwrite").objectStore(store).delete(id); req.onsuccess = () => res(); });
 
     let allShelves = [], allBooks = [], activeShelfId = null;
@@ -725,6 +744,7 @@
 
     async function shareBooksAsPdf(books) {
       if (!books || !books.length) return;
+      books = await withData(books);
 
       const cap = window.Capacitor;
       const sharePlugin = cap && cap.Plugins && cap.Plugins.Share;
@@ -791,7 +811,9 @@
     }
 
 async function downloadBooks(books) {
-      for (const b of books) {
+      for (const item of books) {
+        const b = await dbGet("books", item.id);
+        if (!b) continue;
         const url = URL.createObjectURL(new Blob([b.data], { type: "application/pdf" }));
         const a = document.createElement("a");
         a.href = url; a.download = toSafePdfFilename(b.title);
@@ -853,9 +875,10 @@ async function downloadBooks(books) {
       const shelfName = shelf ? shelf.name : "অজানা শেলফ";
       const sameShelfBooks = allBooks
         .filter((b) => b.shelfId === book.shelfId)
-        .sort((a, b) => (a.order || 0) - (b.order || 0));
+        .sort((a, b) => volNo(a.title) - volNo(b.title) || (a.order || 0) - (b.order || 0));
       const idx = sameShelfBooks.findIndex((b) => b.id === book.id);
-      const bookNumber = idx >= 0 ? idx + 1 : 1;
+      const vol = volNo(book.title);
+      const bookNumber = vol < 100000 ? vol : (idx >= 0 ? idx + 1 : 1);
       return { shelfName, bookNumber };
     }
 
@@ -1321,7 +1344,12 @@ document.getElementById("books-download-selected-btn").onclick = () => downloadB
         topBar.appendChild(title); topBar.appendChild(dots);
 
         const coverWrap = document.createElement("div"); coverWrap.className = "book-cover-wrap";
-        const img = document.createElement("img"); img.src = book.cover; coverWrap.appendChild(img);
+        if (book.cover) { const img = document.createElement("img"); img.src = book.cover; coverWrap.appendChild(img); }
+        else {
+          const ph = document.createElement("div"); ph.textContent = book.title;
+          ph.style.cssText = "height:100%;display:grid;place-items:center;padding:8px;text-align:center;font-size:12px;font-weight:700;color:#f5c451;background:#6b1d14;word-break:break-word;";
+          coverWrap.appendChild(ph);
+        }
 
         const { shelfName, bookNumber } = getBookShelfInfo(book);
         const meta = document.createElement("div"); meta.className = "book-meta";
@@ -1384,28 +1412,15 @@ document.getElementById("books-download-selected-btn").onclick = () => downloadB
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
         toast.textContent = `বই যোগ হচ্ছে: ${toBnDigits(i + 1)} / ${toBnDigits(files.length)}`;
-        let pdf = null;
         try {
           const buf = await file.arrayBuffer();
-          let cover = "";
-          try {
-            pdf = await pdfjsLib.getDocument(pdfOpts(buf)).promise;
-            const page = await pdf.getPage(1);
-            const vp = page.getViewport({ scale: 220 / page.getViewport({ scale: 1 }).width });
-            const canvas = document.createElement("canvas");
-            canvas.width = vp.width; canvas.height = vp.height;
-            await page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
-            cover = canvas.toDataURL("image/jpeg", 0.8);
-            canvas.width = canvas.height = 0;
-          } finally {
-            if (pdf) await pdf.destroy();
-          }
+          const head = new TextDecoder("latin1").decode(buf.slice(0, 1024));
+          if (!head.includes("%PDF")) { failed.push(file.name); continue; }
           await dbPut("books", {
             id: "book_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
             title: file.name.replace(/\.pdf$/i, ""),
-            cover, data: buf, shelfId, order: nextOrder++, createdAt: Date.now(),
+            cover: "", data: buf, shelfId, order: nextOrder++, createdAt: Date.now(),
           });
-          await reloadData();
         } catch (err) {
           if (err && err.name === "QuotaExceededError") { full = true; break; }
           failed.push(file.name);
@@ -1415,6 +1430,7 @@ document.getElementById("books-download-selected-btn").onclick = () => downloadB
       toast.style.display = "none";
       toast.textContent = "লোড হচ্ছে...";
       await reloadData();
+      makeCovers();
       if (full) alert("ফোনে জায়গা নেই, তাই বাকি বই যোগ হয়নি।");
       else if (failed.length) alert("এই বইগুলো যোগ করা যায়নি:\n" + failed.join("\n"));
     };
@@ -1461,37 +1477,55 @@ document.getElementById("books-download-selected-btn").onclick = () => downloadB
       pdfPagesWrapper.style.transform = `translate3d(${panX}px, ${panY}px, 0) scale(${zoomScale})`;
     }
 
-    async function renderPageAtSharpScale(box, targetZoom) {
-      if (!currentPdfDoc) return;
-      const pageNum = Number(box.dataset.page);
+    let renderQueue = Promise.resolve();
+    function renderPageAtSharpScale(box, targetZoom) {
+      renderQueue = renderQueue.then(() => drawPage(box, targetZoom)).catch((err) => console.warn(err));
+      return renderQueue;
+    }
+
+    function freePage(box) {
+      const c = box.querySelector("canvas");
+      if (c) { c.width = c.height = 0; c.remove(); }
+      delete box.dataset.renderedScale;
+    }
+
+    function isNearScreen(box) {
+      const area = pdfScrollArea.getBoundingClientRect(), r = box.getBoundingClientRect();
+      return r.bottom >= area.top - 600 && r.top <= area.bottom + 600;
+    }
+
+    async function drawPage(box, targetZoom) {
+      const doc = currentPdfDoc;
+      if (!doc || !box.isConnected || !isNearScreen(box)) return;
       const containerW = Math.max((pdfScrollArea.clientWidth || 360) - 12, 300);
-      const dpr = Math.min(window.devicePixelRatio || 1, 3);
-      const effectiveScale = Math.max(1, Math.min(targetZoom || 1, 3.5)) * dpr;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const wanted = Math.max(1, Math.min(targetZoom || 1, 3.5)) * dpr;
+      const key = wanted.toFixed(2);
+      if (box.dataset.renderedScale === key && box.querySelector("canvas")) return;
 
-      if (box.dataset.renderedScale === String(effectiveScale.toFixed(2)) && box.querySelector("canvas")) {
-        return;
-      }
-
-      const page = await currentPdfDoc.getPage(pageNum);
+      const page = await doc.getPage(Number(box.dataset.page));
       const base = page.getViewport({ scale: 1 });
-      const vp = page.getViewport({ scale: (containerW / base.width) * effectiveScale });
-
-      let canvas = box.querySelector("canvas");
-      if (!canvas) {
-        canvas = document.createElement("canvas");
-        box.innerHTML = "";
+      let scale = (containerW / base.width) * wanted;
+      let area = 4000000; // ফোনের মেমরির জন্য সর্বোচ্চ সাইজ
+      for (let attempt = 0; attempt < 3; attempt++, area /= 2) {
+        const vp = page.getViewport({ scale: Math.min(scale, Math.sqrt(area / (base.width * base.height))) });
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.floor(vp.width); canvas.height = Math.floor(vp.height);
+        canvas.style.width = "100%"; canvas.style.height = "auto";
+        const ctx = canvas.getContext("2d", { alpha: false });
+        if (!ctx) continue;
+        ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+        try {
+          await page.render({ canvasContext: ctx, viewport: vp }).promise;
+        } catch (err) { console.warn(err); canvas.width = canvas.height = 0; continue; }
+        if (doc !== currentPdfDoc || !box.isConnected) { canvas.width = canvas.height = 0; return; }
+        freePage(box);
         box.appendChild(canvas);
+        box.style.aspectRatio = `${base.width} / ${base.height}`;
+        box.dataset.renderedScale = key;
+        break;
       }
-      canvas.width = Math.round(vp.width);
-      canvas.height = Math.round(vp.height);
-      canvas.style.width = "100%";
-      canvas.style.height = "auto";
-
-      const ctx = canvas.getContext("2d", { alpha: false });
-      await page.render({ canvasContext: ctx, viewport: vp }).promise;
-      box.dataset.done = "1";
-      box.dataset.renderedScale = String(effectiveScale.toFixed(2));
-      box.style.aspectRatio = "";
+      page.cleanup();
     }
 
     function rerenderVisiblePagesSharp() {
@@ -1571,7 +1605,20 @@ document.getElementById("books-download-selected-btn").onclick = () => downloadB
       pdfPagesWrapper.innerHTML = ""; zoomScale = 1; panX = 0; panY = 0; applyZoom();
       startTimer(book);
 
-      const doc = await pdfjsLib.getDocument(pdfOpts(book.data)).promise;
+      let doc;
+      currentPdfDoc = null;
+      document.getElementById("total-pages-text").textContent = "/ …";
+      try {
+        const full = await dbGet("books", book.id);
+        doc = await pdfjsLib.getDocument(pdfOpts(full.data)).promise;
+      } catch (err) {
+        if (activeBook !== book) return;
+        const msg = document.createElement("div"); msg.className = "pdf-page-box";
+        msg.style.cssText = "padding:24px;color:#300;text-align:center;";
+        msg.textContent = `বইটি খোলা যায়নি। কারণ: ${err && (err.message || err.name)}`;
+        pdfPagesWrapper.appendChild(msg);
+        return;
+      }
       if (activeBook !== book) return;
       currentPdfDoc = doc;
       const first = (await doc.getPage(1)).getViewport({ scale: 1 });
@@ -1595,8 +1642,8 @@ document.getElementById("books-download-selected-btn").onclick = () => downloadB
       positionReady = true;
       const obs = new IntersectionObserver((entries) => {
         entries.forEach((en) => {
-          if (!en.isIntersecting || en.target.dataset.done) return;
-          renderPageAtSharpScale(en.target, zoomScale);
+          if (en.isIntersecting) renderPageAtSharpScale(en.target, zoomScale);
+          else freePage(en.target);
         });
       }, { root: pdfScrollArea, rootMargin: "500px 0px" });
       pdfPagesWrapper.querySelectorAll(".pdf-page-box").forEach((b) => obs.observe(b));
@@ -1707,26 +1754,41 @@ document.getElementById("books-download-selected-btn").onclick = () => downloadB
       });
     }
 
-    // আগে যোগ করা সাদা কভার নতুন করে বানায়
-    async function repairCovers() {
-      let fixed = 0;
-      for (const book of [...allBooks]) {
-        if (!(await isWhiteCover(book.cover))) continue;
-        let pdf = null;
-        try {
-          pdf = await pdfjsLib.getDocument(pdfOpts(book.data)).promise;
-          const page = await pdf.getPage(1);
-          const vp = page.getViewport({ scale: 220 / page.getViewport({ scale: 1 }).width });
-          const canvas = document.createElement("canvas");
-          canvas.width = vp.width; canvas.height = vp.height;
-          await page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
-          const cover = canvas.toDataURL("image/jpeg", 0.8);
-          const latest = (await dbGetAll("books")).find((b) => b.id === book.id);
-          if (latest && !(await isWhiteCover(cover))) { await dbPut("books", { ...latest, cover }); fixed++; }
-        } catch (err) { console.warn(book.title, err); }
-        finally { if (pdf) await pdf.destroy(); }
-      }
-      if (fixed) await reloadData();
+    // কভার একটা একটা করে পেছনে বানানো হয়
+    let coverBusy = false;
+    const coverTried = new Set();
+    async function makeCovers() {
+      if (coverBusy) return;
+      coverBusy = true;
+      try {
+        let book;
+        while ((book = allBooks.find((b) => !coverTried.has(b.id)))) {
+          if (readerView.classList.contains("open")) { await new Promise((r) => setTimeout(r, 2000)); continue; }
+          coverTried.add(book.id);
+          if (book.cover && !(await isWhiteCover(book.cover))) continue;
+          let pdf = null, cover = "";
+          try {
+            const full = await dbGet("books", book.id);
+            if (!full) continue;
+            pdf = await pdfjsLib.getDocument(pdfOpts(full.data)).promise;
+            const page = await pdf.getPage(1);
+            const vp = page.getViewport({ scale: 220 / page.getViewport({ scale: 1 }).width });
+            const canvas = document.createElement("canvas");
+            canvas.width = vp.width; canvas.height = vp.height;
+            await page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
+            cover = canvas.toDataURL("image/jpeg", 0.8);
+            canvas.width = canvas.height = 0;
+            if (await isWhiteCover(cover)) cover = "";
+          } catch (err) { console.warn(book.title, err); }
+          finally { if (pdf) await pdf.destroy(); }
+          const current = allBooks.find((b) => b.id === book.id);
+          if (current && current.cover !== cover) {
+            current.cover = cover;
+            await dbPut("books", current);
+            if (!dragSession) renderBookshelf();
+          }
+        }
+      } finally { coverBusy = false; }
     }
 
     // উপর থেকে টেনে রিফ্রেশ
@@ -1761,7 +1823,7 @@ document.getElementById("books-download-selected-btn").onclick = () => downloadB
       view.addEventListener("touchcancel", reset);
     })();
 
-    openDB().then(reloadData).then(repairCovers);
+    openDB().then(reloadData).then(makeCovers);
   </script>
 <script>
 if ("serviceWorker" in navigator) {
