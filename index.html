@@ -673,7 +673,7 @@
       });
     }
     const dbGetAll = (store) => new Promise((res) => { const req = db.transaction(store, "readonly").objectStore(store).getAll(); req.onsuccess = () => res(req.result || []); });
-    const dbPut = (store, item) => new Promise((res) => { const req = db.transaction(store, "readwrite").objectStore(store).put(item); req.onsuccess = () => res(); });
+    const dbPut = (store, item) => new Promise((res, rej) => { const tx = db.transaction(store, "readwrite"); tx.objectStore(store).put(item); tx.oncomplete = () => res(); tx.onabort = () => rej(tx.error); });
     const dbDelete = (store, id) => new Promise((res) => { const req = db.transaction(store, "readwrite").objectStore(store).delete(id); req.onsuccess = () => res(); });
 
     let allShelves = [], allBooks = [], activeShelfId = null;
@@ -1366,28 +1366,51 @@ document.getElementById("books-download-selected-btn").onclick = () => downloadB
 
     fileInput.onchange = async (e) => {
       const files = Array.from(e.target.files || []);
-      if (!files.length || !activeShelfId) return;
-      document.getElementById("loading-toast").style.display = "block";
-      const shelfBooks = allBooks.filter((b) => b.shelfId === activeShelfId);
+      const shelfId = activeShelfId;
+      if (!files.length || !shelfId) return;
+      const toast = document.getElementById("loading-toast");
+      toast.style.display = "block";
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+      const shelfBooks = allBooks.filter((b) => b.shelfId === shelfId);
       let nextOrder = shelfBooks.length ? Math.max(...shelfBooks.map((b) => b.order || 0)) + 1 : 0;
-      for (const file of files) {
-        const buf = await file.arrayBuffer();
-        const pdf = await pdfjsLib.getDocument({ data: buf.slice(0) }).promise;
-        const page = await pdf.getPage(1);
-        const vp = page.getViewport({ scale: 0.75 });
-        const canvas = document.createElement("canvas");
-        canvas.width = vp.width; canvas.height = vp.height;
-        await page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
-        await dbPut("books", {
-          id: "book_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
-          title: file.name.replace(/\.pdf$/i, ""),
-          cover: canvas.toDataURL("image/jpeg", 0.82),
-          data: buf, shelfId: activeShelfId, order: nextOrder++, createdAt: Date.now(),
-        });
+      const failed = [];
+      let full = false;
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        toast.textContent = `বই যোগ হচ্ছে: ${toBnDigits(i + 1)} / ${toBnDigits(files.length)}`;
+        let pdf = null;
+        try {
+          const buf = await file.arrayBuffer();
+          let cover = "";
+          try {
+            pdf = await pdfjsLib.getDocument({ data: buf.slice(0) }).promise;
+            const page = await pdf.getPage(1);
+            const vp = page.getViewport({ scale: 220 / page.getViewport({ scale: 1 }).width });
+            const canvas = document.createElement("canvas");
+            canvas.width = vp.width; canvas.height = vp.height;
+            await page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
+            cover = canvas.toDataURL("image/jpeg", 0.8);
+            canvas.width = canvas.height = 0;
+          } finally {
+            if (pdf) await pdf.destroy();
+          }
+          await dbPut("books", {
+            id: "book_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
+            title: file.name.replace(/\.pdf$/i, ""),
+            cover, data: buf, shelfId, order: nextOrder++, createdAt: Date.now(),
+          });
+          await reloadData();
+        } catch (err) {
+          if (err && err.name === "QuotaExceededError") { full = true; break; }
+          failed.push(file.name);
+        }
       }
       fileInput.value = "";
-      document.getElementById("loading-toast").style.display = "none";
+      toast.style.display = "none";
+      toast.textContent = "লোড হচ্ছে...";
       await reloadData();
+      if (full) alert("ফোনে জায়গা নেই, তাই বাকি বই যোগ হয়নি।");
+      else if (failed.length) alert("এই বইগুলো যোগ করা যায়নি:\n" + failed.join("\n"));
     };
 
     searchInput.oninput = renderBookshelf;
@@ -1462,7 +1485,7 @@ document.getElementById("books-download-selected-btn").onclick = () => downloadB
       await page.render({ canvasContext: ctx, viewport: vp }).promise;
       box.dataset.done = "1";
       box.dataset.renderedScale = String(effectiveScale.toFixed(2));
-      box.style.minHeight = "";
+      box.style.aspectRatio = "";
     }
 
     function rerenderVisiblePagesSharp() {
@@ -1508,12 +1531,29 @@ document.getElementById("books-download-selected-btn").onclick = () => downloadB
     function closeReader() {
       backWatcher = null;
       if (!readerView.classList.contains("open")) return;
-      stopTimer(); readerView.classList.remove("open"); pdfPagesWrapper.innerHTML = "";
+      savePosition(); stopTimer(); readerView.classList.remove("open"); pdfPagesWrapper.innerHTML = "";
       zoomScale = 1; panX = 0; panY = 0; applyZoom(); renderBookshelf();
     }
     window.addEventListener("popstate", closeReader);
 
+    const pageKey = (id) => `bookshelf_last_page_${id}`;
+    let positionReady = false;
+    function savePosition() {
+      if (!positionReady || !activeBook || !readerView.classList.contains("open")) return;
+      const top = -panY / zoomScale;
+      const boxes = Array.from(pdfPagesWrapper.querySelectorAll(".pdf-page-box"));
+      const box = boxes.find((b) => b.offsetTop + b.offsetHeight > top + 20);
+      if (!box) return;
+      const frac = Math.max(0, (top - box.offsetTop) / (box.offsetHeight || 1));
+      localStorage.setItem(pageKey(activeBook.id), JSON.stringify({ page: Number(box.dataset.page), frac }));
+      document.getElementById("jump-page-input").value = box.dataset.page;
+    }
+    document.addEventListener("visibilitychange", () => { if (document.hidden) savePosition(); });
+    pdfScrollArea.addEventListener("touchend", savePosition);
+
     async function openReader(book) {
+      positionReady = false;
+      document.getElementById("jump-page-input").value = 1;
       if (!readerView.classList.contains("open")) {
         if ("CloseWatcher" in window) {
           backWatcher = new CloseWatcher();
@@ -1525,12 +1565,28 @@ document.getElementById("books-download-selected-btn").onclick = () => downloadB
       pdfPagesWrapper.innerHTML = ""; zoomScale = 1; panX = 0; panY = 0; applyZoom();
       startTimer(book);
 
-      currentPdfDoc = await pdfjsLib.getDocument({ data: book.data.slice(0) }).promise;
+      const doc = await pdfjsLib.getDocument({ data: book.data.slice(0) }).promise;
+      if (activeBook !== book) return;
+      currentPdfDoc = doc;
+      const first = (await doc.getPage(1)).getViewport({ scale: 1 });
+      if (activeBook !== book) return;
       document.getElementById("total-pages-text").textContent = `/ ${toBnDigits(currentPdfDoc.numPages)}`;
       for (let p = 1; p <= currentPdfDoc.numPages; p++) {
-        const box = document.createElement("div"); box.className = "pdf-page-box"; box.dataset.page = p; box.style.minHeight = "240px";
+        const box = document.createElement("div"); box.className = "pdf-page-box"; box.dataset.page = p;
+        box.style.aspectRatio = `${first.width} / ${first.height}`; box.style.flexShrink = "0";
         pdfPagesWrapper.appendChild(box);
       }
+      let saved = null;
+      try { saved = JSON.parse(localStorage.getItem(pageKey(book.id))); } catch {}
+      if (saved) {
+        const target = pdfPagesWrapper.querySelector(`.pdf-page-box[data-page="${saved.page}"]`);
+        if (target) {
+          panY = -(target.offsetTop + saved.frac * target.offsetHeight);
+          applyZoom();
+          document.getElementById("jump-page-input").value = saved.page;
+        }
+      }
+      positionReady = true;
       const obs = new IntersectionObserver((entries) => {
         entries.forEach((en) => {
           if (!en.isIntersecting || en.target.dataset.done) return;
@@ -1613,6 +1669,7 @@ document.getElementById("books-download-selected-btn").onclick = () => downloadB
       panY = -box.offsetTop + 8;
       applyZoom();
       rerenderVisiblePagesSharp();
+      savePosition();
     };
 
     openDB().then(reloadData);
